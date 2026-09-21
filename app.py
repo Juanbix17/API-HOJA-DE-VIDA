@@ -1,7 +1,9 @@
 from flask import Flask, request
 from database import conectar_bd
+from flask_cors import CORS
 
 app = Flask(__name__)
+CORS(app)
 
 @app.route("/probar")
 def probar_data():
@@ -452,7 +454,7 @@ def eliminar_experiencia(id):
         "mensaje": "Experiencia eliminada correctamente",
         "id": id
     }
-#EXOERIENCIAS FIN
+#EXPERIENCIAS FIN
 
 @app.route("/api/experiencias/<int:id>/habilidades", methods=["GET"])
 def listar_habilidades(id):
