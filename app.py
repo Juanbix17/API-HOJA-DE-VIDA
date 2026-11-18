@@ -1,21 +1,49 @@
 from flask import Flask, request
 from database import conectar_bd
 from flask_cors import CORS
-from werkzeug.security import generate_password_hash, check_password_hash
-
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+from database import conectar_bd
+from dotenv import load_dotenv
+import os
+from functools import wraps
+load_dotenv()
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    jwt_required,
+    get_jwt_identity,
+    get_jwt
+)
+from werkzeug.security import (generate_password_hash, check_password_hash)
 
 app = Flask(__name__)
+app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
+if not app.config["JWT_SECRET_KEY"]:
+    raise RuntimeError("NO SE ENCONTRO LA LLAVE JWT")
+jwt = JWTManager(app)
 CORS(app)
+
+def rol_requerido(rol):
+    def decorador(funcion):
+        @wraps(funcion)
+        @jwt_required()
+        def wrapper(*args,**kwargs):
+            claims = get_jwt()
+
+            if claims.get("rol") != rol:
+                return jsonify({"mensaje":"No tiene permiso para acceder"}), 403
+            return funcion(*args,**kwargs)
+        return wrapper
+    return decorador
+
 
 @app.route("/probar")
 def probar_data():
     conec = conectar_bd()
     if conec.is_connected():
         conec.close()
-
-        return {
-            "mensaje": "conexion ok"
-        }
+        return {"mensaje": "conexion ok"}
 
 
 @app.route("/")
@@ -65,7 +93,7 @@ def registro_usuario():
 def login():
     datos = request.json or {}
     
-    credencial = datos.get("usuario_o_correo", "").strip()
+    credencial = datos.get("usuario_o_correo", "").strip() or datos.get("correo", "").strip().lower()
     password = datos.get("password", "")
     
     if not credencial or not password:
@@ -94,142 +122,238 @@ def login():
     if usuario.get("estado") == 0:
         return {"error": "Usuario inactivo"}, 403
         
+    token = create_access_token(
+        identity=str(usuario["id"]),
+        additional_claims={"rol": usuario["rol"]}
+    )
+
     return {
         "mensaje": "Inicio de sesion exitoso",
-        "id": usuario["id"],
-        "nombre": usuario["nombre"],
-        "rol": usuario["rol"]
+        "token": token,
+        "usuario": {
+            "id": usuario["id"],
+            "nombre": usuario["nombre"],
+            "correo": usuario["correo"],
+            "rol": usuario["rol"]
+        }
     }, 200
-
-@app.route("/api/hojas-vida/<int:id>")
-def obtener_hojasvidaid(id):
-    conec = conectar_bd()
-    cursor = conec.cursor()
-
-    sql = "SELECT * FROM HOJAS_VIDA WHERE id = %s"
-
-    cursor.execute(sql, (id,))
-    datos = cursor.fetchone()
-
-    if not datos:
-        cursor.close()
-        conec.close()
-
-        return {
-            "mensaje": "Hoja de vida no encontrada"
-        }, 404
-
-    columnas = [columna[0] for columna in cursor.description]
-    hoja_vida = dict(zip(columnas, datos))
-
-    cursor.close()
-    conec.close()
-
-    return hoja_vida
-
 
 @app.route("/api/hojas-vida")
 def obtener_hojasvida():
-    hojas_vida = [{
-        "id": 1,
-        "nombre": "Juan Perez",
-        "edad": 20,
-        "ciudad": "Bogota",
-        "fotografia": "foto",
-        "programa": "adso",
-        "ficha": 243541,
-        "jornada": "diurna"
-    },
-    {
-        "id": 2,
-        "nombre": "Pepe Rodriguez",
-        "edad": 58,
-        "ciudad": "Bogota",
-        "fotografia": "foto",
-        "programa": "adso",
-        "ficha": 314122,
-        "jornada": "diurna"
-    }]
-
-    return hojas_vida
+        hojas_vida = [{
+            "id": 1,
+            "nombre": "Triple z",
+            "edad": 79,
+            "ciudad": "Bogota",
+            "fotografia": "foto",
+            "programa": "adso",
+            "ficha": 3262,
+            "jornada": "diurna"
+        },
+        {
+            "id": 2,
+            "nombre": "Jeff the killer",
+            "edad": 50,
+            "ciudad": "Bogota",
+            "fotografia": "foto",
+            "programa": "adso",
+            "ficha": 62320,
+            "jornada": "diurna"
+        }]
+        return hojas_vida
 
 
 @app.route("/api/registrohv", methods=["POST"])
+@jwt_required()
 def registrohvida():
+    usuario_id = int(get_jwt_identity())
+    claims = get_jwt()
+
+    if claims.get("rol") != "aprendiz":
+        return jsonify({"mensaje": "Solo los aprendices pueden registrar HV"}), 403
+
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql_consulta = "SELECT id FROM HOJAS_VIDA WHERE correo = %s"
-
-    cursor.execute(sql_consulta, (datos["correo"],))
-
+    sql_consulta = "SELECT id FROM hojas_vida WHERE correo = %s"
+    cursor.execute(sql_consulta, (datos.get("correo"),))
     usuario_existente = cursor.fetchone()
 
     if usuario_existente:
         id_existente = usuario_existente[0]
-
         cursor.close()
         conec.close()
-
         return {
             "mensaje": "El usuario ya está registrado con este correo",
-            "id": id_existente
-        }
+            "id_hojadvida": id_existente
+        }, 400
 
-    sql = """INSERT INTO HOJAS_VIDA
-    (nombre, edad, ciudad, correo, fotografia, programa, ficha, jornada)
-    VALUES(%s, %s, %s, %s, %s, %s, %s, %s)"""
+    sql = """INSERT INTO hojas_vida(nombre, edad, ciudad, correo, fotografia, programa, ficha, jornada)
+             VALUES(%s, %s, %s, %s, %s, %s, %s, %s)"""
 
     valor = (
-        datos["nombre"],
-        datos["edad"],
-        datos["ciudad"],
-        datos["correo"],
+        datos.get("nombre"),
+        datos.get("edad"),
+        datos.get("ciudad"),
+        datos.get("correo"),
         datos.get("fotografia"),
-        datos["programa"],
-        datos["ficha"],
-        datos["jornada"]
+        datos.get("programa"),
+        datos.get("ficha"),
+        datos.get("jornada")
     )
 
     cursor.execute(sql, valor)
     conec.commit()
-
     id_generado = cursor.lastrowid
+
+    cursor.execute("UPDATE usuarios SET hoja_vida_id = %s WHERE id = %s", (id_generado, usuario_id))
+    conec.commit()
 
     cursor.close()
     conec.close()
 
-    return {
-        "mensaje": "Hoja de vida registrada con éxito",
-        "id": id_generado
-    }, 201
+    return {"mensaje": "Hoja de vida registrada con éxito", "id_hojadvida": id_generado}, 201
 
-
-@app.route("/api/enlistar", methods=["GET"])
+@app.route("/api/hojasvida", methods=["GET"])
+@rol_requerido("administrador")
 def listar_hojasvida():
     conec = conectar_bd()
     cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM HOJAS_VIDA"
-
+    sql = "SELECT * FROM hojas_vida"
     cursor.execute(sql)
     datos = cursor.fetchall()
 
     columnas = [columna[0] for columna in cursor.description]
-    resultado = []
+    resultado = [dict(zip(columnas, lista)) for lista in datos]
 
-    for lista in datos:
-        hoja_vida = dict(zip(columnas, lista))
-        resultado.append(hoja_vida)
+    cursor.close()
+    conec.close()
+
+    return {"hojas_vida": resultado}, 200
+
+
+# --- CONSULTAR MI HOJA DE VIDA (APRENDIZ) ---
+@app.route("/api/mi-hoja-vida", methods=["GET"])
+@jwt_required()
+def mi_hoja_vida():
+    usuario_id = int(get_jwt_identity())
+    claims = get_jwt()
+
+    if claims.get("rol") != "aprendiz":
+        return jsonify({"mensaje": "Consulta exclusiva para aprendices"}), 403
+
+    conec = conectar_bd()
+    cursor = conec.cursor(buffered=True)
+
+    cursor.execute("""SELECT hv.* FROM hojas_vida hv
+                    INNER JOIN usuarios u ON u.hoja_vida_id = hv.id
+                    WHERE u.id = %s""", (usuario_id,))
+    dato_hv = cursor.fetchone()
+
+    if not dato_hv:
+        cursor.close()
+        conec.close()
+        return {"mensaje": "Hoja de vida no encontrada para este usuario"}, 404
+
+    cols_hv = [col[0] for col in cursor.description]
+    datos_personales = dict(zip(cols_hv, dato_hv))
+    id_hv = datos_personales["id"]
+
+    # Estudios
+    cursor.execute("SELECT * FROM estudios WHERE hoja_vida_id = %s", (id_hv,))
+    cols_estudios = [col[0] for col in cursor.description]
+    estudios = [dict(zip(cols_estudios, fila)) for fila in cursor.fetchall()]
+
+    # Cursos
+    cursor.execute("SELECT * FROM cursos WHERE hoja_vida_id = %s", (id_hv,))
+    cols_cursos = [col[0] for col in cursor.description]
+    cursos = [dict(zip(cols_cursos, fila)) for fila in cursor.fetchall()]
+
+    # Experiencias
+    cursor.execute("SELECT * FROM experiencias WHERE hoja_vida_id = %s", (id_hv,))
+    cols_exp = [col[0] for col in cursor.description]
+    experiencias = [dict(zip(cols_exp, fila)) for fila in cursor.fetchall()]
+
+    # Habilidades vinculadas a cada experiencia
+    for exp in experiencias:
+        cursor.execute("SELECT * FROM habilidades WHERE experiencia_id = %s", (exp["id"],))
+        cols_hab = [col[0] for col in cursor.description]
+        exp["habilidades"] = [dict(zip(cols_hab, fila)) for fila in cursor.fetchall()]
 
     cursor.close()
     conec.close()
 
     return {
-        "hojas_vida": resultado
-    }
+        "datos_personales": datos_personales,
+        "estudios": estudios,
+        "cursos": cursos,
+        "experiencias": experiencias
+    }, 200
+
+
+@app.route("/api/hojas-vida/<int:id>", methods=["GET"])
+def obtener_hojasvidaid(id):
+    conec = conectar_bd()
+    cursor = conec.cursor(buffered=True)
+
+    sql = "SELECT * FROM hojas_vida WHERE id = %s"
+    cursor.execute(sql, (id,))
+    dato = cursor.fetchone()
+
+    if not dato:
+        cursor.close()
+        conec.close()
+        return {"mensaje": "Hoja de vida no encontrada"}, 404
+
+    columnas = [columna[0] for columna in cursor.description]
+    hoja_vida = dict(zip(columnas, dato))
+
+    cursor.close()
+    conec.close()
+
+    return {"mensaje": "hoja de vida encontrada", "hoja_vida": hoja_vida}, 200
+
+
+@app.route("/api/actualizarhv/<int:id>", methods=["PUT"])
+def actualizar_hoja_vida(id):
+    conec = conectar_bd()
+    cursor = conec.cursor()
+    datos = request.json or {}
+
+    sql_consulta = "SELECT id FROM hojas_vida WHERE id = %s"
+    cursor.execute(sql_consulta, (id,))
+    hoja_vida = cursor.fetchone()
+
+    if not hoja_vida:
+        cursor.close()
+        conec.close()
+        return {"mensaje": "La hoja de vida no existe para actualizar", "id_hojadvida": id}, 404
+
+    sql_update = """UPDATE hojas_vida 
+                    SET nombre=%s, edad=%s, ciudad=%s, correo=%s, fotografia=%s, programa=%s, ficha=%s, jornada=%s 
+                    WHERE id=%s"""
+    
+    valores = (
+        datos.get("nombre"),
+        datos.get("edad"),
+        datos.get("ciudad"),
+        datos.get("correo"),
+        datos.get("fotografia"),
+        datos.get("programa"),
+        datos.get("ficha"),
+        datos.get("jornada"),
+        id
+    )
+
+    cursor.execute(sql_update, valores)
+    conec.commit()
+
+    cursor.close()
+    conec.close()
+
+    return {"mensaje": "Hoja de vida actualizada con éxito", "id_hojadvida": id}, 200
 
 
 @app.route("/api/eliminarhv/<int:id>", methods=["DELETE"])
@@ -237,138 +361,102 @@ def eliminar_hoja_vida(id):
     conec = conectar_bd()
     cursor = conec.cursor()
 
-    sql_consulta = "SELECT id FROM HOJAS_VIDA WHERE id = %s"
-
+    sql_consulta = "SELECT id FROM hojas_vida WHERE id = %s"
     cursor.execute(sql_consulta, (id,))
     hoja_vida = cursor.fetchone()
 
     if not hoja_vida:
         cursor.close()
         conec.close()
+        return {"mensaje": "La hoja de vida no existe", "id": id}, 404
 
-        return {
-            "mensaje": "La hoja de vida no existe",
-            "id": id
-        }, 404
-
-    sql = "DELETE FROM HOJAS_VIDA WHERE id = %s"
-
+    sql = "DELETE FROM hojas_vida WHERE id = %s"
     cursor.execute(sql, (id,))
     conec.commit()
 
     cursor.close()
     conec.close()
 
-    return {
-        "mensaje": "Hoja de vida eliminada correctamente",
-        "id": id
-    }, 200
-#hojas de vida fin
+    return {"mensaje": "Hoja de vida eliminada correctamente", "id_hojadvida": id}, 200
 
-@app.route("/api/hojas-vida/<int:id>/estudios", methods=["GET"])
-def listar_estudios(id):
+
+# ESTUDIOS 
+
+@app.route("/api/hojas-vida/<int:id_hv>/estudios", methods=["GET"])
+def obtener_estudios_hv(id_hv):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM ESTUDIOS WHERE hoja_vida_id = %s"
-
-    cursor.execute(sql, (id,))
+    sql = "SELECT * FROM estudios WHERE hoja_vida_id = %s"
+    cursor.execute(sql, (id_hv,))
     datos = cursor.fetchall()
 
-    columnas = [columna[0] for columna in cursor.description]
-    resultado = []
-
-    for lista in datos:
-        estudio = dict(zip(columnas, lista))
-        resultado.append(estudio)
+    columnas = [col[0] for col in cursor.description]
+    estudios = [dict(zip(columnas, fila)) for fila in datos]
 
     cursor.close()
     conec.close()
-
-    return {
-        "estudios": resultado
-    }
+    return {"estudios": estudios}, 200
 
 
-@app.route("/api/hojas-vida/<int:id>/estudios", methods=["POST"])
-def registrar_estudio(id):
+@app.route("/api/hojas-vida/<int:id_hv>/estudios", methods=["POST"])
+def registrar_estudio(id_hv):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """INSERT INTO ESTUDIOS
-    (hoja_vida_id, nivel, institucion, titulo, anio_graduacion)
-    VALUES(%s, %s, %s, %s, %s)"""
-
+    sql = "INSERT INTO estudios (hoja_vida_id, nivel, institucion, titulo, anio_graduacion) VALUES (%s, %s, %s, %s, %s)"
     valores = (
-        id,
-        datos["nivel"],
-        datos["institucion"],
-        datos["titulo"],
-        datos["anio_graduacion"]
+        id_hv,
+        datos.get("nivel"),
+        datos.get("institucion"),
+        datos.get("titulo"),
+        datos.get("graduacion")
     )
-
+    
     cursor.execute(sql, valores)
     conec.commit()
-
     id_generado = cursor.lastrowid
 
     cursor.close()
     conec.close()
-
-    return {
-        "mensaje": "Estudio registrado correctamente",
-        "id": id_generado
-    }, 201
+    return {"mensaje": "Estudio registrado con éxito", "id_estu": id_generado}, 201
 
 
 @app.route("/api/estudios/<int:id>", methods=["GET"])
 def obtener_estudio(id):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM ESTUDIOS WHERE id = %s"
-
+    sql = "SELECT * FROM estudios WHERE id = %s"
     cursor.execute(sql, (id,))
-    datos = cursor.fetchone()
+    dato = cursor.fetchone()
 
-    if not datos:
+    if not dato:
         cursor.close()
         conec.close()
+        return {"mensaje": "Estudio no encontrado"}, 404
 
-        return {
-            "mensaje": "El estudio no existe"
-        }, 404
-
-    columnas = [columna[0] for columna in cursor.description]
-    estudio = dict(zip(columnas, datos))
+    columnas = [col[0] for col in cursor.description]
+    estudio = dict(zip(columnas, dato))
 
     cursor.close()
     conec.close()
-
-    return estudio
+    return {"estudio": estudio}, 200
 
 
 @app.route("/api/estudios/<int:id>", methods=["PUT"])
 def actualizar_estudio(id):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """UPDATE ESTUDIOS
-    SET nivel = %s,
-        institucion = %s,
-        titulo = %s,
-        anio_graduacion = %s
-    WHERE id = %s"""
-
+    sql = "UPDATE estudios SET nivel=%s, institucion=%s, titulo=%s, anio_graduacion=%s WHERE id=%s"
     valores = (
-        datos["nivel"],
-        datos["institucion"],
-        datos["titulo"],
-        datos["anio_graduacion"],
+        datos.get("nivel"),
+        datos.get("institucion"),
+        datos.get("titulo"),
+        datos.get("graduacion"),
         id
     )
 
@@ -377,11 +465,7 @@ def actualizar_estudio(id):
 
     cursor.close()
     conec.close()
-
-    return {
-        "mensaje": "Estudio actualizado correctamente",
-        "id": id
-    }
+    return {"mensaje": "Estudio actualizado con éxito", "id_estu": id}, 200
 
 
 @app.route("/api/estudios/<int:id>", methods=["DELETE"])
@@ -389,120 +473,92 @@ def eliminar_estudio(id):
     conec = conectar_bd()
     cursor = conec.cursor()
 
-    sql = "DELETE FROM ESTUDIOS WHERE id = %s"
-
+    sql = "DELETE FROM estudios WHERE id = %s"
     cursor.execute(sql, (id,))
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Estudio eliminado con éxito", "id_estu": id}, 200
 
-    return {
-        "mensaje": "Estudio eliminado correctamente",
-        "id": id
-    }
-#ESTUDIOS FIN
-@app.route("/api/hojas-vida/<int:id>/experiencias", methods=["GET"])
-def listar_experiencias(id):
+
+# EXPERIENCIAS 
+
+@app.route("/api/hojas-vida/<int:id_hv>/experiencias", methods=["GET"])
+def obtener_experiencias_hv(id_hv):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM EXPERIENCIAS WHERE hoja_vida_id = %s"
-
-    cursor.execute(sql, (id,))
+    sql = "SELECT * FROM experiencias WHERE hoja_vida_id = %s"
+    cursor.execute(sql, (id_hv,))
     datos = cursor.fetchall()
 
-    columnas = [columna[0] for columna in cursor.description]
-    resultado = []
-
-    for lista in datos:
-        experiencia = dict(zip(columnas, lista))
-        resultado.append(experiencia)
+    columnas = [col[0] for col in cursor.description]
+    experiencias = [dict(zip(columnas, fila)) for fila in datos]
 
     cursor.close()
     conec.close()
+    return {"experiencias": experiencias}, 200
 
-    return {
-        "experiencias": resultado
-    }
 
-@app.route("/api/hojas-vida/<int:id>/experiencias", methods=["POST"])
-def registrar_experiencia(id):
+@app.route("/api/hojas-vida/<int:id_hv>/experiencias", methods=["POST"])
+def registrar_experiencia(id_hv):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """INSERT INTO EXPERIENCIAS
-    (hoja_vida_id, empresa, cargo, tiempo, funciones)
-    VALUES(%s, %s, %s, %s, %s)"""
-
+    sql = "INSERT INTO experiencias (hoja_vida_id, empresa, cargo, tiempo, funciones) VALUES (%s, %s, %s, %s, %s)"
     valores = (
-        id,
-        datos["empresa"],
-        datos["cargo"],
-        datos["tiempo"],
-        datos["funciones"]
+        id_hv,
+        datos.get("empresa"),
+        datos.get("cargo"),
+        datos.get("tiempo"),
+        datos.get("funciones")
     )
 
     cursor.execute(sql, valores)
     conec.commit()
-
     id_generado = cursor.lastrowid
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Experiencia registrada con éxito", "id_exp": id_generado}, 201
 
-    return {
-        "mensaje": "Experiencia registrada correctamente",
-        "id": id_generado
-    }, 201
 
 @app.route("/api/experiencias/<int:id>", methods=["GET"])
 def obtener_experiencia(id):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM EXPERIENCIAS WHERE id = %s"
-
+    sql = "SELECT * FROM experiencias WHERE id = %s"
     cursor.execute(sql, (id,))
-    datos = cursor.fetchone()
+    dato = cursor.fetchone()
 
-    if not datos:
+    if not dato:
         cursor.close()
         conec.close()
+        return {"mensaje": "Experiencia no encontrada"}, 404
 
-        return {
-            "mensaje": "La experiencia no existe"
-        }, 404
-
-    columnas = [columna[0] for columna in cursor.description]
-    experiencia = dict(zip(columnas, datos))
+    columnas = [col[0] for col in cursor.description]
+    experiencia = dict(zip(columnas, dato))
 
     cursor.close()
     conec.close()
+    return {"experiencia": experiencia}, 200
 
-    return experiencia
 
 @app.route("/api/experiencias/<int:id>", methods=["PUT"])
 def actualizar_experiencia(id):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """UPDATE EXPERIENCIAS
-    SET empresa = %s,
-        cargo = %s,
-        tiempo = %s,
-        funciones = %s
-    WHERE id = %s"""
-
+    sql = "UPDATE experiencias SET empresa=%s, cargo=%s, tiempo=%s, funciones=%s WHERE id=%s"
     valores = (
-        datos["empresa"],
-        datos["cargo"],
-        datos["tiempo"],
-        datos["funciones"],
+        datos.get("empresa"),
+        datos.get("cargo"),
+        datos.get("tiempo"),
+        datos.get("funciones"),
         id
     )
 
@@ -511,345 +567,247 @@ def actualizar_experiencia(id):
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Experiencia actualizada con éxito", "id_exp": id}, 200
 
-    return {
-        "mensaje": "Experiencia actualizada correctamente",
-        "id": id
-    }
 
 @app.route("/api/experiencias/<int:id>", methods=["DELETE"])
 def eliminar_experiencia(id):
     conec = conectar_bd()
     cursor = conec.cursor()
 
-    sql = "DELETE FROM EXPERIENCIAS WHERE id = %s"
-
+    sql = "DELETE FROM experiencias WHERE id = %s"
     cursor.execute(sql, (id,))
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Experiencia eliminada con éxito", "id_exp": id}, 200
 
-    return {
-        "mensaje": "Experiencia eliminada correctamente",
-        "id": id
-    }
-#EXPERIENCIAS FIN
 
-@app.route("/api/experiencias/<int:id>/habilidades", methods=["GET"])
-def listar_habilidades(id):
+# HABILIDADES 
+
+@app.route("/api/experiencias/<int:id_exp>/habilidades", methods=["GET"])
+def obtener_habilidades_exp(id_exp):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM HABILIDADES WHERE experiencia_id = %s"
-
-    cursor.execute(sql, (id,))
+    sql = "SELECT * FROM habilidades WHERE experiencia_id = %s"
+    cursor.execute(sql, (id_exp,))
     datos = cursor.fetchall()
 
-    columnas = [columna[0] for columna in cursor.description]
-    resultado = []
-
-    for lista in datos:
-        habilidad = dict(zip(columnas, lista))
-        resultado.append(habilidad)
+    columnas = [col[0] for col in cursor.description]
+    habilidades = [dict(zip(columnas, fila)) for fila in datos]
 
     cursor.close()
     conec.close()
+    return {"habilidades": habilidades}, 200
 
-    return {
-        "habilidades": resultado
-    }
 
-@app.route("/api/experiencias/<int:id>/habilidades", methods=["POST"])
-def registrar_habilidad(id):
+@app.route("/api/experiencias/<int:id_exp>/habilidades", methods=["POST"])
+@jwt_required()
+def registrar_habilidad(id_exp):
+    usuario_id = int(get_jwt_identity())
+    datos = request.json or {}
+    
+    if get_jwt().get("rol") != "aprendiz":
+        return jsonify({"mensaje": "No tienes permiso"}), 403
+
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    datos = request.json
+    cursor.execute("""
+        SELECT e.id
+        FROM experiencias e
+        INNER JOIN hojas_vida hv ON hv.id = e.hoja_vida_id
+        INNER JOIN usuarios u ON u.hoja_vida_id = hv.id
+        WHERE e.id = %s AND u.id = %s
+    """, (id_exp, usuario_id))
+    
+    if not cursor.fetchone():
+        cursor.close()
+        conec.close()
+        return jsonify({"mensaje": "Experiencia no encontrada o no autorizada"}), 404
 
-    sql = """INSERT INTO HABILIDADES
-    (experiencia_id, nombre)
-    VALUES(%s, %s)"""
-
-    valores = (
-        id,
-        datos["nombre"]
-    )
+    sql = "INSERT INTO habilidades (experiencia_id, nombre) VALUES (%s, %s)"
+    valores = (id_exp, datos.get("nombre"))
 
     cursor.execute(sql, valores)
     conec.commit()
-
     id_generado = cursor.lastrowid
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Habilidad registrada con éxito", "id_habili": id_generado}, 201
 
-    return {
-        "mensaje": "Habilidad registrada correctamente",
-        "id": id_generado
-    }, 201
 
 @app.route("/api/habilidades/<int:id>", methods=["PUT"])
 def actualizar_habilidad(id):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """UPDATE HABILIDADES
-    SET nombre = %s
-    WHERE id = %s"""
-
-    valores = (
-        datos["nombre"],
-        id
-    )
+    sql = "UPDATE habilidades SET nombre=%s WHERE id=%s"
+    valores = (datos.get("nombre"), id)
 
     cursor.execute(sql, valores)
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Habilidad actualizada con éxito", "id_habili": id}, 200
 
-    return {
-        "mensaje": "Habilidad actualizada correctamente",
-        "id": id
-    }
 
 @app.route("/api/habilidades/<int:id>", methods=["DELETE"])
 def eliminar_habilidad(id):
     conec = conectar_bd()
     cursor = conec.cursor()
 
-    sql = "DELETE FROM HABILIDADES WHERE id = %s"
-
+    sql = "DELETE FROM habilidades WHERE id = %s"
     cursor.execute(sql, (id,))
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Habilidad eliminada con éxito", "id_habili": id}, 200
 
-    return {
-        "mensaje": "Habilidad eliminada correctamente",
-        "id": id
-    }
-#HABILIDADES FIN
 
-@app.route("/api/hojas-vida/<int:id>/cursos", methods=["GET"])
-def listar_cursos(id):
+# CURSOS 
+
+@app.route("/api/hojas-vida/<int:id_hv>/cursos", methods=["GET"])
+def obtener_cursos_hv(id_hv):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM CURSOS WHERE hoja_vida_id = %s"
-
-    cursor.execute(sql, (id,))
+    sql = "SELECT * FROM cursos WHERE hoja_vida_id = %s"
+    cursor.execute(sql, (id_hv,))
     datos = cursor.fetchall()
 
-    columnas = [columna[0] for columna in cursor.description]
-    resultado = []
-
-    for lista in datos:
-        curso = dict(zip(columnas, lista))
-        resultado.append(curso)
+    columnas = [col[0] for col in cursor.description]
+    cursos = [dict(zip(columnas, fila)) for fila in datos]
 
     cursor.close()
     conec.close()
+    return {"cursos": cursos}, 200
 
-    return {
-        "cursos": resultado
-    }
 
-@app.route("/api/hojas-vida/<int:id>/cursos", methods=["POST"])
-def registrar_curso(id):
+@app.route("/api/hojas-vida/<int:id_hv>/cursos", methods=["POST"])
+def registrar_curso(id_hv):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """INSERT INTO CURSOS
-    (hoja_vida_id, nombre)
-    VALUES(%s, %s)"""
-
-    valores = (
-        id,
-        datos["nombre"]
-    )
+    sql = "INSERT INTO cursos (hoja_vida_id, nombre) VALUES (%s, %s)"
+    valores = (id_hv, datos.get("nombre"))
 
     cursor.execute(sql, valores)
     conec.commit()
-
     id_generado = cursor.lastrowid
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Curso registrado con éxito", "id_curso": id_generado}, 201
 
-    return {
-        "mensaje": "Curso registrado correctamente",
-        "id": id_generado
-    }, 201
 
 @app.route("/api/cursos/<int:id>", methods=["GET"])
 def obtener_curso(id):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM CURSOS WHERE id = %s"
-
+    sql = "SELECT * FROM cursos WHERE id = %s"
     cursor.execute(sql, (id,))
-    datos = cursor.fetchone()
+    dato = cursor.fetchone()
 
-    if not datos:
+    if not dato:
         cursor.close()
         conec.close()
+        return {"mensaje": "Curso no encontrado"}, 404
 
-        return {
-            "mensaje": "El curso no existe"
-        }, 404
-
-    columnas = [columna[0] for columna in cursor.description]
-    curso = dict(zip(columnas, datos))
+    columnas = [col[0] for col in cursor.description]
+    curso = dict(zip(columnas, dato))
 
     cursor.close()
     conec.close()
+    return {"curso": curso}, 200
 
-    return curso
 
 @app.route("/api/cursos/<int:id>", methods=["PUT"])
 def actualizar_curso(id):
     conec = conectar_bd()
     cursor = conec.cursor()
+    datos = request.json or {}
 
-    datos = request.json
-
-    sql = """UPDATE CURSOS
-    SET nombre = %s
-    WHERE id = %s"""
-
-    valores = (
-        datos["nombre"],
-        id
-    )
+    sql = "UPDATE cursos SET nombre=%s WHERE id=%s"
+    valores = (datos.get("nombre"), id)
 
     cursor.execute(sql, valores)
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Curso actualizado con éxito", "id_curso": id}, 200
 
-    return {
-        "mensaje": "Curso actualizado correctamente",
-        "id": id
-    }
 
 @app.route("/api/cursos/<int:id>", methods=["DELETE"])
 def eliminar_curso(id):
     conec = conectar_bd()
     cursor = conec.cursor()
 
-    sql = "DELETE FROM CURSOS WHERE id = %s"
-
+    sql = "DELETE FROM cursos WHERE id = %s"
     cursor.execute(sql, (id,))
     conec.commit()
 
     cursor.close()
     conec.close()
+    return {"mensaje": "Curso eliminado con éxito", "id_curso": id}, 200
 
-    return {
-        "mensaje": "Curso eliminado correctamente",
-        "id": id
-    }
-#CURSOS FIN
-@app.route("/api/hojas-vida/<int:id>/completa", methods=["GET"])
-def hoja_vida_completa(id):
 
+# CONSULTA COMPLETA
+
+@app.route("/api/hojas-vida/<int:id_hv>/completa", methods=["GET"])
+def obtener_hoja_vida_completa(id_hv):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql = "SELECT * FROM HOJAS_VIDA WHERE id = %s"
-
-    cursor.execute(sql, (id,))
-    datos = cursor.fetchone()
-
-    if not datos:
+    # 1. Datos personales
+    cursor.execute("SELECT * FROM hojas_vida WHERE id = %s", (id_hv,))
+    dato_hv = cursor.fetchone()
+    if not dato_hv:
         cursor.close()
         conec.close()
+        return {"mensaje": "Hoja de vida no encontrada"}, 404
 
-        return {
-            "mensaje": "La hoja de vida no existe"
-        }, 404
+    cols_hv = [col[0] for col in cursor.description]
+    datos_personales = dict(zip(cols_hv, dato_hv))
 
-    columnas = [columna[0] for columna in cursor.description]
-    hoja_vida = dict(zip(columnas, datos))
+    # 2. Estudios
+    cursor.execute("SELECT * FROM estudios WHERE hoja_vida_id = %s", (id_hv,))
+    cols_estudios = [col[0] for col in cursor.description]
+    estudios = [dict(zip(cols_estudios, fila)) for fila in cursor.fetchall()]
 
-    sql = "SELECT * FROM ESTUDIOS WHERE hoja_vida_id = %s"
+    # 3. Cursos
+    cursor.execute("SELECT * FROM cursos WHERE hoja_vida_id = %s", (id_hv,))
+    cols_cursos = [col[0] for col in cursor.description]
+    cursos = [dict(zip(cols_cursos, fila)) for fila in cursor.fetchall()]
 
-    cursor.execute(sql, (id,))
-    datos_estudios = cursor.fetchall()
+    # 4. Experiencias y sus Habilidades
+    cursor.execute("SELECT * FROM experiencias WHERE hoja_vida_id = %s", (id_hv,))
+    cols_exp = [col[0] for col in cursor.description]
+    experiencias = [dict(zip(cols_exp, fila)) for fila in cursor.fetchall()]
 
-    columnas = [columna[0] for columna in cursor.description]
-    estudios = []
-
-    for lista in datos_estudios:
-        estudio = dict(zip(columnas, lista))
-        estudios.append(estudio)
-
-    sql = "SELECT * FROM CURSOS WHERE hoja_vida_id = %s"
-
-    cursor.execute(sql, (id,))
-    datos_cursos = cursor.fetchall()
-
-    columnas = [columna[0] for columna in cursor.description]
-    cursos = []
-
-    for lista in datos_cursos:
-        curso = dict(zip(columnas, lista))
-        cursos.append(curso)
-
-    sql = "SELECT * FROM EXPERIENCIAS WHERE hoja_vida_id = %s"
-
-    cursor.execute(sql, (id,))
-    datos_experiencias = cursor.fetchall()
-
-    columnas = [columna[0] for columna in cursor.description]
-    experiencias = []
-
-    for lista in datos_experiencias:
-
-        experiencia = dict(zip(columnas, lista))
-
-        experiencia_id = experiencia["id"]
-
-        sql = "SELECT * FROM HABILIDADES WHERE experiencia_id = %s"
-
-        cursor.execute(sql, (experiencia_id,))
-
-        datos_habilidades = cursor.fetchall()
-
-        columnas_habilidades = [
-            columna[0] for columna in cursor.description
-        ]
-
-        habilidades = []
-
-        for habilidad_lista in datos_habilidades:
-
-            habilidad = dict(
-                zip(columnas_habilidades, habilidad_lista)
-            )
-
-            habilidades.append(habilidad)
-
-        experiencia["habilidades"] = habilidades
-
-        experiencias.append(experiencia)
-
-    hoja_vida["estudios"] = estudios
-    hoja_vida["cursos"] = cursos
-    hoja_vida["experiencias"] = experiencias
+    for exp in experiencias:
+        cursor.execute("SELECT * FROM habilidades WHERE experiencia_id = %s", (exp["id"],))
+        cols_hab = [col[0] for col in cursor.description]
+        exp["habilidades"] = [dict(zip(cols_hab, fila)) for fila in cursor.fetchall()]
 
     cursor.close()
     conec.close()
-    return hoja_vida
+
+    return {
+        "datos_personales": datos_personales,
+        "informacion_academica": estudios,
+        "cursos": cursos,
+        "experiencia_laboral": experiencias
+    }, 200
 
 
 if __name__ == "__main__":
