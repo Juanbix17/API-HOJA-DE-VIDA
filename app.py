@@ -357,28 +357,50 @@ def actualizar_hoja_vida(id):
 
 
 @app.route("/api/eliminarhv/<int:id>", methods=["DELETE"])
+@jwt_required()
+@rol_requerido("aprendiz")
 def eliminar_hoja_vida(id):
     conec = conectar_bd()
-    cursor = conec.cursor()
+    cursor = conec.cursor(buffered=True)
 
-    sql_consulta = "SELECT id FROM hojas_vida WHERE id = %s"
-    cursor.execute(sql_consulta, (id,))
-    hoja_vida = cursor.fetchone()
+    try:
+        id_usuario = get_jwt_identity()
 
-    if not hoja_vida:
+        # Verificar que la hoja de vida pertenezca al aprendiz
+        cursor.execute(
+            "SELECT hoja_vida_id FROM usuarios WHERE id = %s",
+            (id_usuario,)
+        )
+        usuario = cursor.fetchone()
+
+        if not usuario or usuario[0] is None:
+            return {"mensaje": "No tienes una hoja de vida registrada"}, 404
+
+        if usuario[0] != id:
+            return {"mensaje": "No puedes eliminar una hoja de vida que no te pertenece"}, 403
+
+        # Eliminar la hoja de vida
+        cursor.execute(
+            "DELETE FROM hojas_vida WHERE id = %s",
+            (id,)
+        )
+        conec.commit()
+
+        return {
+            "mensaje": "Hoja de vida eliminada correctamente",
+            "id": id
+        }, 200
+
+    except Exception as e:
+        conec.rollback()
+        return {
+            "mensaje": "Error al eliminar la hoja de vida",
+            "detalle": str(e)
+        }, 500
+
+    finally:
         cursor.close()
         conec.close()
-        return {"mensaje": "La hoja de vida no existe", "id": id}, 404
-
-    sql = "DELETE FROM hojas_vida WHERE id = %s"
-    cursor.execute(sql, (id,))
-    conec.commit()
-
-    cursor.close()
-    conec.close()
-
-    return {"mensaje": "Hoja de vida eliminada correctamente", "id_hojadvida": id}, 200
-
 
 # ESTUDIOS 
 
